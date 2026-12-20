@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a56db">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>School Scores</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f4f6;color:#111827;padding-bottom:84px}
+#app{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:8px 0 4px}
+h2{font-size:18px;margin:0}
+p.sub{color:#6b7280;margin:0 0 16px;font-size:14px}
+label{display:block;font-size:14px;margin:12px 0 4px;color:#374151}
+input{font-size:16px;width:100%;padding:12px;border:1px solid #d1d5db;border-radius:10px;background:#fff}
+button{font-size:16px;border:0;border-radius:10px;padding:13px 16px;background:#1a56db;color:#fff;cursor:pointer}
+button.ghost{background:#e5e7eb;color:#111827}
+button:disabled{opacity:.55}
+.full{width:100%;margin-top:16px}
+.err{color:#b91c1c;font-size:14px;min-height:20px;margin-top:10px}
+.tile{display:block;width:100%;text-align:left;background:#fff;color:#111827;border:1px solid #e5e7eb;margin:10px 0;padding:16px}
+.tile b{display:block;font-size:17px}
+.tile span{color:#6b7280;font-size:14px}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.top button{padding:10px 14px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:12px;margin:10px 0}
+.sname{font-weight:600}
+.sreg{color:#6b7280;font-size:13px;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.grid div{font-size:12px;color:#6b7280;text-align:center}
+.grid input{padding:10px 2px;text-align:center}
+.grid input.bad{border-color:#dc2626;background:#fee2e2}
+.total{margin-top:8px;font-size:14px;color:#374151;text-align:right}
+.legend{font-size:13px;color:#6b7280;margin:6px 0 10px}
+.notice{background:#fef3c7;border:1px solid #fcd34d;border-radius:10px;padding:12px;margin:10px 0;font-size:14px}
+#bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid #e5e7eb;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));display:none;align-items:center;gap:12px}
+#bar .txt{flex:1;font-size:13px;color:#374151}
+#bar .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+#toast{position:fixed;left:16px;right:16px;bottom:96px;background:#111827;color:#fff;padding:12px 14px;border-radius:10px;font-size:14px;display:none;z-index:9}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="bar"><div class="txt" id="barTxt"></div><button id="syncBtn">Sync now</button></div>
+<div id="toast"></div>
+
+<script>
+// ======= SET THIS ONCE: paste your Apps Script Web app URL between the quotes =======
+const API_URL = 'https://script.google.com/macros/s/AKfycbzpM_QXfvrSnP1uX2Oi08_PP1WqQ2PLC3TRQg0znS-ui0dYvN2GhLGPWcj-KmeK9mLmNQ/exec';
+// =====================================================================================
+
+const KEY = 'scoreApp.v1';
+const FIELDS = [['ca1','CA1'],['ca2','CA2'],['ca3','CA3'],['ca4','CA4'],['exam','EXAM']];
+
+function fresh(){ return {regNo:'',name:'',token:'',data:null,queue:[],rejected:[],lastSync:null}; }
+function load(){ try{ return Object.assign(fresh(), JSON.parse(localStorage.getItem(KEY))||{}); }catch(e){ return fresh(); } }
+let S = load();
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast('Could not save on this phone. Storage may be full or blocked.'); } }
+
+let view = (S.token && S.data) ? 'home' : 'login';
+let cur = 0, filter = '', syncing = false, timer = null, loginNote = '';
+
+const app = document.getElementById('app');
+function el(tag, cls, text){ const e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; }
+
+let toastT;
+function toast(msg){
+  const t=document.getElementById('toast'); t.textContent=msg; t.style.display='block';
+  clearTimeout(toastT); toastT=setTimeout(()=>t.style.display='none',3500);
+}
+
+async function api(body){
+  if(API_URL.indexOf('http')!==0) throw new Error('API_URL not set');
+  const r = await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)});
+  return await r.json();
+}
+
+function reapply(){
+  S.queue.forEach(q=>{
+    S.data.assignments.forEach(a=>{
+      if(a.sub!==q.sub) return;
+      const st=a.students.find(s=>String(s.reg)===String(q.reg));
+      if(st) st[q.field.toLowerCase()]=q.value;
+    });
+  });
+}
+
+function needLogin(note){ loginNote=note; S.token=''; save(); view='login'; render(); }
+
+// ---------------------------------------------------------------- login
+function renderLogin(){
+  app.replaceChildren();
+  app.append(el('h1',null,'School Scores'), el('p','sub', loginNote || 'Log in with your teacher reg no and PIN. You need internet for the first login.'));
+  app.append(el('label',null,'Teacher reg no'));
+  const reg=el('input'); reg.autocapitalize='characters'; reg.autocomplete='username'; reg.value=S.regNo||''; app.append(reg);
+  app.append(el('label',null,'PIN'));
+  const pin=el('input'); pin.type='password'; pin.inputMode='numeric'; pin.autocomplete='current-password'; app.append(pin);
+  const btn=el('button','full','Log in'); app.append(btn);
+  const err=el('div','err'); app.append(err);
+  async function go(){
+    const r=reg.value.trim().toUpperCase();
+    if(!r||!pin.value){ err.textContent='Enter your reg no and PIN.'; return; }
+    if(S.queue.length && S.regNo && S.regNo!==r){ err.textContent='Unsynced scores from another teacher are on this phone. Ask them to log in and sync first.'; return; }
+    btn.disabled=true; err.textContent='Logging in...';
+    try{
+      const res=await api({action:'login',regNo:r,pin:pin.value.trim()});
+      if(!res.ok){ err.textContent=res.error||'Login failed.'; btn.disabled=false; return; }
+      if(S.regNo!==res.regNo) S=fresh();
+      S.regNo=res.regNo; S.name=res.name; S.token=res.token; save();
+      const c=await api({action:'getClasses',token:S.token});
+      if(!c.ok){ err.textContent=c.error||'Could not load your classes.'; btn.disabled=false; return; }
+      S.data=c; reapply(); S.lastSync=Date.now(); save();
+      loginNote=''; view='home'; render();
+      if(S.queue.length) scheduleSync(500);
+    }catch(e){
+      err.textContent= API_URL.indexOf('http')!==0 ? 'App not set up: API_URL is missing in index.html.' : 'No connection. The first login needs internet.';
+      btn.disabled=false;
+    }
+  }
+  btn.onclick=go;
+  pin.addEventListener('keydown',e=>{ if(e.key==='Enter') go(); });
+}
+
+// ---------------------------------------------------------------- home
+function complete(st){ return FIELDS.every(([k])=>st[k]!==''&&st[k]!==null&&st[k]!==undefined); }
+
+function renderHome(){
+  app.replaceChildren();
+  app.append(el('h1',null,'Hello, '+(S.name||S.regNo)), el('p','sub',(S.data.session||'')+' · '+(S.data.term||'')+' term'));
+  if(S.rejected.length){
+    const n=el('div','notice'); n.append(el('b',null,'These scores were NOT saved:'));
+    S.rejected.forEach(r=>n.append(el('div',null,r.reg+' · '+r.sub+' · '+r.field+' = '+r.value+' — '+r.reason)));
+    const d=el('button','ghost','Dismiss'); d.style.marginTop='8px'; d.onclick=()=>{ S.rejected=[]; save(); render(); }; n.append(d);
+    app.append(n);
+  }
+  if(!S.data.assignments.length) app.append(el('p','sub','No classes are assigned to you yet. Please contact the academic dean.'));
+  S.data.assignments.forEach((a,i)=>{
+    const done=a.students.filter(complete).length;
+    const t=el('button','tile'); t.append(el('b',null,a.cls+' · '+a.subName), el('span',null,a.students.length+' students · '+done+' fully scored'));
+    t.onclick=()=>{ cur=i; filter=''; view='entry'; render(); window.scrollTo(0,0); };
+    app.append(t);
+  });
+  const lo=el('button','ghost full','Log out'); lo.onclick=logout; app.append(lo);
+}
+
+function logout(){
+  if(S.queue.length){ alert('You have '+S.queue.length+' score(s) not yet uploaded. Connect to the internet and tap Sync now before logging out.'); return; }
+  S=fresh(); save(); view='login'; loginNote=''; render();
+}
+
+// ---------------------------------------------------------------- entry
+function enqueue(sub,reg,field,value){
+  S.queue=S.queue.filter(q=>!(q.reg===reg&&q.sub===sub&&q.field===field));
+  S.queue.push({reg:reg,sub:sub,field:field,value:value,ts:Date.now()});
+  save();
+}
+
+function totalOf(st){
+  let any=false,sum=0;
+  FIELDS.forEach(([k])=>{ if(typeof st[k]==='number'){ any=true; sum+=st[k]; } });
+  return any ? 'Total: '+(Math.round(sum*100)/100)+' / 100' : 'Total: -';
+}
+
+function renderEntry(){
+  const a=S.data.assignments[cur];
+  app.replaceChildren();
+  const top=el('div','top');
+  const back=el('button','ghost','Back'); back.onclick=()=>{ view='home'; render(); };
+  top.append(back, el('h2',null,a.cls+' · '+a.subName)); app.append(top);
+  app.append(el('div','legend','CA1 to CA4: 0 to '+S.data.maxCa+'  ·  Exam: 0 to '+S.data.maxExam));
+  const q=el('input'); q.type='search'; q.placeholder='Search name or reg no'; q.value=filter; app.append(q);
+  const list=el('div'); app.append(list);
+
+  function draw(){
+    list.replaceChildren();
+    const f=filter.trim().toLowerCase();
+    a.students.filter(st=>!f||String(st.name).toLowerCase().includes(f)||String(st.reg).toLowerCase().includes(f))
+      .forEach(st=>{
+        const card=el('div','card');
+        card.append(el('div','sname',st.name), el('div','sreg',st.reg));
+        const grid=el('div','grid');
+        const total=el('div','total',totalOf(st));
+        FIELDS.forEach(([k,name])=>{
+          const max = k==='exam' ? S.data.maxExam : S.data.maxCa;
+          const cell=el('div'); cell.append(el('div',null,name==='EXAM'?'Exam':name));
+          const inp=el('input'); inp.type='number'; inp.inputMode='decimal'; inp.min=0; inp.max=max; inp.step='any';
+          inp.value=(st[k]===''||st[k]===null||st[k]===undefined)?'':st[k];
+          inp.addEventListener('change',()=>{
+            const raw=inp.value.trim(); let v='';
+            if(raw!==''){
+              v=Number(raw);
+              if(!isFinite(v)||v<0||v>max){
+                inp.classList.add('bad'); toast(name+' must be from 0 to '+max);
+                inp.value=(st[k]===''||st[k]===null||st[k]===undefined)?'':st[k];
+                setTimeout(()=>inp.classList.remove('bad'),1500); return;
+              }
+              v=Math.round(v*100)/100; inp.value=v;
+            }
+            const old=(st[k]===null||st[k]===undefined)?'':st[k];
+            if(v===old) return;
+            st[k]=v; enqueue(a.sub,st.reg,name,v);
+            total.textContent=totalOf(st); updateBar(); scheduleSync(6000);
+          });
+          cell.append(inp); grid.append(cell);
+        });
+        card.append(grid,total); list.append(card);
+      });
+  }
+  q.addEventListener('input',()=>{ filter=q.value; draw(); });
+  draw();
+}
+
+// ---------------------------------------------------------------- sync
+function scheduleSync(ms){ clearTimeout(timer); timer=setTimeout(()=>sync(false),ms); }
+
+async function sync(manual){
+  if(syncing||!S.token) return;
+  if(!navigator.onLine && !manual){ updateBar(); return; }
+  syncing=true; updateBar();
+  try{
+    while(S.queue.length){
+      const batch=S.queue.slice(0,500);
+      const res=await api({action:'saveScores',token:S.token,entries:batch.map(e=>({reg:e.reg,sub:e.sub,field:e.field,value:e.value}))});
+      if(res.auth===false){ needLogin('Session expired. Log in again. Your unsynced scores are safe on this phone.'); return; }
+      if(!res.ok){ toast(res.error||'Sync failed. Will retry.'); return; }
+      res.rejected.forEach(r=>{ const e=batch[r.index]; if(e) S.rejected.push({reg:e.reg,sub:e.sub,field:e.field,value:e.value,reason:r.reason}); });
+      S.queue=S.queue.filter(q=>!batch.includes(q));
+      save();
+    }
+    const c=await api({action:'getClasses',token:S.token});
+    if(c.auth===false){ needLogin('Session expired. Log in again.'); return; }
+    if(c.ok){ S.data=c; reapply(); S.lastSync=Date.now(); save(); }
+    if(manual) toast(S.rejected.length ? 'Synced. Some scores were not accepted.' : 'All scores synced.');
+  }catch(e){
+    toast('No connection. Your scores are saved on this phone.');
+  }finally{
+    syncing=false; updateBar();
+    const typing=document.activeElement && document.activeElement.tagName==='INPUT';
+    if(view!=='login' && !typing) render();
+  }
+}
+
+function updateBar(){
+  const bar=document.getElementById('bar');
+  if(view==='login'){ bar.style.display='none'; return; }
+  bar.style.display='flex';
+  const online=navigator.onLine, n=S.queue.length;
+  const t=document.getElementById('barTxt'); t.replaceChildren();
+  const dot=el('span','dot'); dot.style.background=online?'#16a34a':'#dc2626'; t.append(dot);
+  t.append(document.createTextNode((syncing?'Syncing...':(online?'Online':'Offline'))+' · '+n+' waiting to upload'));
+  if(S.lastSync){ t.append(document.createElement('br')); t.append(document.createTextNode('Last synced '+new Date(S.lastSync).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))); }
+  document.getElementById('syncBtn').disabled=syncing;
+}
+
+document.getElementById('syncBtn').onclick=()=>sync(true);
+window.addEventListener('online',()=>{ updateBar(); if(S.queue.length) scheduleSync(1500); });
+window.addEventListener('offline',updateBar);
+
+function render(){
+  if(view==='login') renderLogin();
+  else if(view==='home') renderHome();
+  else renderEntry();
+  updateBar();
+}
+
+render();
+if(S.token && S.queue.length) scheduleSync(2000);
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
