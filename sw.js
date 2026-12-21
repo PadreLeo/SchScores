@@ -1,5 +1,5 @@
 // Service worker: lets the app open offline. Bump CACHE when you update index.html.
-const CACHE = 'scores-v1';
+const CACHE = 'scores-v2';
 const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

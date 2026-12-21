@@ -7,7 +7,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>School Scores</title>
+<title>Depaul School Scores</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f4f6;color:#111827;padding-bottom:84px}
@@ -25,6 +25,14 @@ button:disabled{opacity:.55}
 .tile{display:block;width:100%;text-align:left;background:#fff;color:#111827;border:1px solid #e5e7eb;margin:10px 0;padding:16px}
 .tile b{display:block;font-size:17px}
 .tile span{color:#6b7280;font-size:14px}
+.badge{display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;vertical-align:middle}
+.badge.done{background:#dcfce7;color:#166534}
+.badge.warn{background:#fef3c7;color:#92400e}
+.lockbar{background:#dcfce7;border:1px solid #86efac;border-radius:10px;padding:12px;margin:10px 0;font-size:14px;color:#14532d}
+.lockbar.warn{background:#fef3c7;border-color:#fcd34d;color:#78350f}
+.progress{font-size:13px;color:#374151;margin:6px 0 10px}
+button.submit{background:#15803d;margin:4px 0 10px}
+input:disabled{background:#f3f4f6;color:#6b7280}
 .top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .top button{padding:10px 14px}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:12px;margin:10px 0}
@@ -131,6 +139,10 @@ function complete(st){ return FIELDS.every(([k])=>st[k]!==''&&st[k]!==null&&st[k
 function renderHome(){
   app.replaceChildren();
   app.append(el('h1',null,'Hello, '+(S.name||S.regNo)), el('p','sub',(S.data.session||'')+' · '+(S.data.term||'')+' term'));
+  if(S.data.deadline){
+    const dl=el('p','sub','Submission deadline: '+new Date(S.data.deadline).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'}));
+    dl.style.marginTop='-10px'; app.append(dl);
+  }
   if(S.rejected.length){
     const n=el('div','notice'); n.append(el('b',null,'These scores were NOT saved:'));
     S.rejected.forEach(r=>n.append(el('div',null,r.reg+' · '+r.sub+' · '+r.field+' = '+r.value+' — '+r.reason)));
@@ -140,7 +152,9 @@ function renderHome(){
   if(!S.data.assignments.length) app.append(el('p','sub','No classes are assigned to you yet. Please contact the academic dean.'));
   S.data.assignments.forEach((a,i)=>{
     const done=a.students.filter(complete).length;
-    const t=el('button','tile'); t.append(el('b',null,a.cls+' · '+a.subName), el('span',null,a.students.length+' students · '+done+' fully scored'));
+    const t=el('button','tile'); const title=el('b',null,a.cls+' · '+a.subName);
+    if(a.locked){ const bd=el('span','badge '+(a.lockReason==='Submitted and locked'?'done':'warn'), a.lockReason==='Submitted and locked'?'SUBMITTED':'LOCKED'); title.append(bd); }
+    t.append(title, el('span',null,a.students.length+' students · '+done+' fully scored'));
     t.onclick=()=>{ cur=i; filter=''; view='entry'; render(); window.scrollTo(0,0); };
     app.append(t);
   });
@@ -172,6 +186,18 @@ function renderEntry(){
   const back=el('button','ghost','Back'); back.onclick=()=>{ view='home'; render(); };
   top.append(back, el('h2',null,a.cls+' · '+a.subName)); app.append(top);
   app.append(el('div','legend','CA1 to CA4: 0 to '+S.data.maxCa+'  ·  Exam: 0 to '+S.data.maxExam));
+  const fullyScored=a.students.filter(complete).length;
+  app.append(el('div','progress',fullyScored+' of '+a.students.length+' students fully scored'));
+  if(a.locked){
+    const sub=a.lockReason==='Submitted and locked';
+    app.append(el('div','lockbar'+(sub?'':' warn'), sub
+      ? 'Submitted and locked. Scores can no longer be changed. Ask the dean to unlock them if a correction is needed.'
+      : 'Locked: the submission deadline has passed. Ask the dean to unlock this subject.'));
+  } else {
+    const sb=el('button','submit full','Submit scores for this subject');
+    sb.onclick=()=>submitSubject(a,sb);
+    app.append(sb);
+  }
   const q=el('input'); q.type='search'; q.placeholder='Search name or reg no'; q.value=filter; app.append(q);
   const list=el('div'); app.append(list);
 
@@ -187,7 +213,7 @@ function renderEntry(){
         FIELDS.forEach(([k,name])=>{
           const max = k==='exam' ? S.data.maxExam : S.data.maxCa;
           const cell=el('div'); cell.append(el('div',null,name==='EXAM'?'Exam':name));
-          const inp=el('input'); inp.type='number'; inp.inputMode='decimal'; inp.min=0; inp.max=max; inp.step='any';
+          const inp=el('input'); inp.type='number'; inp.inputMode='decimal'; inp.min=0; inp.max=max; inp.step='any'; inp.disabled=!!a.locked;
           inp.value=(st[k]===''||st[k]===null||st[k]===undefined)?'':st[k];
           inp.addEventListener('change',()=>{
             const raw=inp.value.trim(); let v='';
@@ -212,6 +238,27 @@ function renderEntry(){
   }
   q.addEventListener('input',()=>{ filter=q.value; draw(); });
   draw();
+}
+
+// ---------------------------------------------------------------- submit
+async function submitSubject(a,btn){
+  if(!confirm('Submit '+a.cls+' · '+a.subName+'?\n\nAfter you submit, the scores are locked. Only the dean can unlock them.')) return;
+  btn.disabled=true;
+  try{
+    if(S.queue.length) await sync(true);
+    if(S.queue.length){ toast('Some scores are still waiting to upload. Connect to the internet, tap Sync now, then submit.'); return; }
+    const res=await api({action:'submit',token:S.token,cls:a.cls,sub:a.sub});
+    if(res.auth===false){ needLogin('Session expired. Log in again.'); return; }
+    if(!res.ok){ alert(res.error||'Could not submit. Please try again.'); return; }
+    const c=await api({action:'getClasses',token:S.token});
+    if(c.ok){ S.data=c; reapply(); S.lastSync=Date.now(); save(); }
+    toast('Submitted. The scores are now locked.');
+    view='home'; render(); window.scrollTo(0,0);
+  }catch(e){
+    toast('No connection. Try again when you are online.');
+  }finally{
+    btn.disabled=false;
+  }
 }
 
 // ---------------------------------------------------------------- sync
