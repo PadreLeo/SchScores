@@ -62,6 +62,7 @@ input:disabled{background:#f3f4f6;color:#6b7280}
 const API_URL = 'https://script.google.com/macros/s/AKfycbzpM_QXfvrSnP1uX2Oi08_PP1WqQ2PLC3TRQg0znS-ui0dYvN2GhLGPWcj-KmeK9mLmNQ/exec';
 // =====================================================================================
 
+const APP_VERSION = 'v4 (22 Dec 2026)';
 const KEY = 'scoreApp.v1';
 const FIELDS = [['ca1','CA1'],['ca2','CA2'],['ca3','CA3'],['ca4','CA4'],['exam','EXAM']];
 
@@ -160,6 +161,7 @@ function renderHome(){
     app.append(t);
   });
   const lo=el('button','ghost full','Log out'); lo.onclick=logout; app.append(lo);
+  const ver=el('p','sub','App version '+APP_VERSION); ver.style.textAlign='center'; ver.style.marginTop='18px'; app.append(ver);
 }
 
 function logout(){
