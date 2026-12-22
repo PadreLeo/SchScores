@@ -7,7 +7,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>Depaul School Scores</title>
+<title>School Scores</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f3f4f6;color:#111827;padding-bottom:84px}
@@ -42,6 +42,7 @@ input:disabled{background:#f3f4f6;color:#6b7280}
 .grid div{font-size:12px;color:#6b7280;text-align:center}
 .grid input{padding:10px 2px;text-align:center}
 .grid input.bad{border-color:#dc2626;background:#fee2e2}
+.grid input.missing{border-color:#f59e0b;background:#fffbeb}
 .total{margin-top:8px;font-size:14px;color:#374151;text-align:right}
 .legend{font-size:13px;color:#6b7280;margin:6px 0 10px}
 .notice{background:#fef3c7;border:1px solid #fcd34d;border-radius:10px;padding:12px;margin:10px 0;font-size:14px}
@@ -70,7 +71,7 @@ let S = load();
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast('Could not save on this phone. Storage may be full or blocked.'); } }
 
 let view = (S.token && S.data) ? 'home' : 'login';
-let cur = 0, filter = '', syncing = false, timer = null, loginNote = '';
+let cur = 0, filter = '', syncing = false, timer = null, loginNote = '', showMissing = false;
 
 const app = document.getElementById('app');
 function el(tag, cls, text){ const e=document.createElement(tag); if(cls) e.className=cls; if(text!==undefined) e.textContent=text; return e; }
@@ -154,8 +155,8 @@ function renderHome(){
     const done=a.students.filter(complete).length;
     const t=el('button','tile'); const title=el('b',null,a.cls+' · '+a.subName);
     if(a.locked){ const bd=el('span','badge '+(a.lockReason==='Submitted and locked'?'done':'warn'), a.lockReason==='Submitted and locked'?'SUBMITTED':'LOCKED'); title.append(bd); }
-    t.append(title, el('span',null,a.students.length+' students · '+done+' fully scored'));
-    t.onclick=()=>{ cur=i; filter=''; view='entry'; render(); window.scrollTo(0,0); };
+    t.append(title, el('span',null,a.students.length+(a.students.length===1?' student':' students')+' · '+done+' fully scored'));
+    t.onclick=()=>{ cur=i; filter=''; showMissing=false; view='entry'; render(); window.scrollTo(0,0); };
     app.append(t);
   });
   const lo=el('button','ghost full','Log out'); lo.onclick=logout; app.append(lo);
@@ -183,11 +184,13 @@ function renderEntry(){
   const a=S.data.assignments[cur];
   app.replaceChildren();
   const top=el('div','top');
-  const back=el('button','ghost','Back'); back.onclick=()=>{ view='home'; render(); };
+  const back=el('button','ghost','Back'); back.onclick=()=>{ showMissing=false; view='home'; render(); };
   top.append(back, el('h2',null,a.cls+' · '+a.subName)); app.append(top);
   app.append(el('div','legend','CA1 to CA4: 0 to '+S.data.maxCa+'  ·  Exam: 0 to '+S.data.maxExam));
   const fullyScored=a.students.filter(complete).length;
-  app.append(el('div','progress',fullyScored+' of '+a.students.length+' students fully scored'));
+  const needAll = S.data.requireComplete !== false;
+  app.append(el('div','progress',fullyScored+' of '+a.students.length+' students fully scored'+
+    ((needAll && !a.locked && fullyScored<a.students.length) ? ' · every score must be filled before you can submit' : '')));
   if(a.locked){
     const sub=a.lockReason==='Submitted and locked';
     app.append(el('div','lockbar'+(sub?'':' warn'), sub
@@ -215,6 +218,7 @@ function renderEntry(){
           const cell=el('div'); cell.append(el('div',null,name==='EXAM'?'Exam':name));
           const inp=el('input'); inp.type='number'; inp.inputMode='decimal'; inp.min=0; inp.max=max; inp.step='any'; inp.disabled=!!a.locked;
           inp.value=(st[k]===''||st[k]===null||st[k]===undefined)?'':st[k];
+          if(showMissing && !a.locked && inp.value==='') inp.classList.add('missing');
           inp.addEventListener('change',()=>{
             const raw=inp.value.trim(); let v='';
             if(raw!==''){
@@ -228,7 +232,7 @@ function renderEntry(){
             }
             const old=(st[k]===null||st[k]===undefined)?'':st[k];
             if(v===old) return;
-            st[k]=v; enqueue(a.sub,st.reg,name,v);
+            st[k]=v; enqueue(a.sub,st.reg,name,v); if(v!=='') inp.classList.remove('missing');
             total.textContent=totalOf(st); updateBar(); scheduleSync(6000);
           });
           cell.append(inp); grid.append(cell);
@@ -242,6 +246,17 @@ function renderEntry(){
 
 // ---------------------------------------------------------------- submit
 async function submitSubject(a,btn){
+  const needAll = S.data.requireComplete !== false;
+  const missing = a.students.filter(st=>!complete(st));
+  if(needAll && missing.length){
+    showMissing=true; filter='';
+    renderEntry();
+    const first=document.querySelector('input.missing');
+    if(first && first.scrollIntoView) first.scrollIntoView({block:'center'});
+    alert('Cannot submit yet.\n\n'+missing.length+' student(s) still have missing scores, for example: '+
+      missing.slice(0,4).map(st=>st.name).join(', ')+'.\n\nEnter 0 for an absent student. The empty boxes are marked in orange.');
+    return;
+  }
   if(!confirm('Submit '+a.cls+' · '+a.subName+'?\n\nAfter you submit, the scores are locked. Only the dean can unlock them.')) return;
   btn.disabled=true;
   try{
@@ -253,7 +268,7 @@ async function submitSubject(a,btn){
     const c=await api({action:'getClasses',token:S.token});
     if(c.ok){ S.data=c; reapply(); S.lastSync=Date.now(); save(); }
     toast('Submitted. The scores are now locked.');
-    view='home'; render(); window.scrollTo(0,0);
+    showMissing=false; view='home'; render(); window.scrollTo(0,0);
   }catch(e){
     toast('No connection. Try again when you are online.');
   }finally{
